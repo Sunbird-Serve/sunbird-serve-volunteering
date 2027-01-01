@@ -3,7 +3,11 @@ package com.sunbird.serve.volunteering.usermanagement.services;
 import com.sunbird.serve.volunteering.config.ConflictException;
 import com.sunbird.serve.volunteering.config.ServiceUnavailableException;
 import com.sunbird.serve.volunteering.models.request.UserProfileRequest.UserProfileRequest;
+import com.sunbird.serve.volunteering.usermanagement.identity.IdentityResolutionGate;
+import com.sunbird.serve.volunteering.usermanagement.identity.IdentityResolutionMode;
 import com.sunbird.serve.volunteering.usermanagement.identity.LegacyUserMapper;
+import org.sunbird.serve.identity.api.ExternalIdentity;
+import org.sunbird.serve.identity.api.Resolution;
 
 import com.sunbird.serve.volunteering.models.request.UserRequest;
 import com.sunbird.serve.volunteering.models.response.IdResult;
@@ -79,6 +83,10 @@ public class UserManagementService {
         return keyLocks[(key.hashCode() & 0x7fffffff) % LOCK_STRIPES];
     }
 
+    // Controlled cutover from email-based to mapping-based resolution (issue #110). Absent in unit tests: legacy behaviour.
+    @Autowired(required = false)
+    private IdentityResolutionGate resolutionGate;
+
     @Autowired
     private JavaMailSender javaMailSender;
 
@@ -108,6 +116,31 @@ public class UserManagementService {
     }
 
     public ResponseEntity<User> getUserByEmail(String email, Map<String, String> headers) {
+        if (resolutionGate != null) {
+            switch (resolutionGate.mode()) {
+                case SHADOW -> {
+                    ResponseEntity<User> legacy = legacyUserByEmail(email);
+                    if (resolutionGate.isCallerEmail(email)) {
+                        shadowCompare(legacy);
+                    }
+                    return legacy;
+                }
+                case MAPPING -> {
+                    if (resolutionGate.isCallerEmail(email)) {
+                        // the caller is identified by the token's issuer and subject, never by the email
+                        return resolveCallerByMapping();
+                    }
+                    if (!resolutionGate.callerMayBrowseDirectory()) {
+                        return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+                    }
+                }
+                default -> { }
+            }
+        }
+        return legacyUserByEmail(email);
+    }
+
+    private ResponseEntity<User> legacyUserByEmail(String email) {
         try {
             log.info("Fetching user by email");
             Optional<IdentityUser> cachedUser = identity.findByEmail(email);
@@ -126,6 +159,11 @@ public class UserManagementService {
     }
 
     public ResponseEntity<User> getUserByMobile(String mobile, Map<String, String> headers) {
+        if (resolutionGate != null && resolutionGate.mode() == IdentityResolutionMode.MAPPING
+                && !resolutionGate.callerMayBrowseDirectory()) {
+            // after cutover a mobile number identifies nobody; only a directory lookup by staff remains
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         try {
             log.info("Fetching user by mobile");
             Optional<IdentityUser> cachedUser = identity.findByMobile(mobile);
@@ -140,6 +178,53 @@ public class UserManagementService {
         } catch (Exception e) {
             log.error("Error fetching user by mobile: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
+        }
+    }
+
+    /**
+     * The calling user, resolved from the issuer and subject of the validated token through an active
+     * identity mapping. Not available in LEGACY mode. Never falls back to email or mobile.
+     */
+    public ResponseEntity<User> getCurrentUser(Map<String, String> headers) {
+        if (resolutionGate == null || resolutionGate.mode() == IdentityResolutionMode.LEGACY) {
+            return ResponseEntity.notFound().build();
+        }
+        return resolveCallerByMapping();
+    }
+
+    private ResponseEntity<User> resolveCallerByMapping() {
+        java.util.Optional<ExternalIdentity> caller = resolutionGate.callerIdentity();
+        if (caller.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        Resolution r;
+        try {
+            r = resolutionGate.resolve(caller.get());
+        } catch (IdentityUnavailableException e) {
+            throw new ServiceUnavailableException(e.getMessage());
+        }
+        switch (r.status()) {
+            case NOT_MAPPED:
+                return ResponseEntity.notFound().build();
+            case REVOKED:
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+            case CONFLICT:
+                return ResponseEntity.status(HttpStatus.CONFLICT).build();
+            default:
+                return getUserById(r.userId(), null);
+        }
+    }
+
+    private void shadowCompare(ResponseEntity<User> legacy) {
+        try {
+            java.util.Optional<ExternalIdentity> caller = resolutionGate.callerIdentity();
+            if (caller.isEmpty()) {
+                return;
+            }
+            String legacyId = legacy.getStatusCode().is2xxSuccessful() && legacy.getBody() != null ? legacy.getBody().getOsid() : null;
+            resolutionGate.recordShadow(legacyId, resolutionGate.resolve(caller.get()));
+        } catch (RuntimeException e) {
+            log.warn("Shadow identity resolution failed: {}", e.getClass().getSimpleName());
         }
     }
 

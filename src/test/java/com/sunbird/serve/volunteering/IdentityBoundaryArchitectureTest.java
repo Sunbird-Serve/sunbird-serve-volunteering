@@ -20,4 +20,15 @@ class IdentityBoundaryArchitectureTest {
     static final ArchRule identity_does_not_depend_on_volunteering = noClasses()
             .that().resideInAPackage("org.sunbird.serve.identity..")
             .should().dependOnClassesThat().resideInAPackage("com.sunbird.serve.volunteering..");
+
+    /** Mapping writes are for trusted internal workflows and the migration tool. No controller may reach them. */
+    @ArchTest
+    static final ArchRule controllers_cannot_write_identity_mappings = noClasses()
+            .that().resideInAPackage("..controllers..")
+            .should().dependOnClassesThat().haveFullyQualifiedName("org.sunbird.serve.identity.api.IdentityMappingAdmin");
+
+    @ArchTest
+    static final ArchRule only_the_identity_compat_package_uses_the_resolver = noClasses()
+            .that().resideInAnyPackage("com.sunbird.serve.volunteering..controllers..", "com.sunbird.serve.volunteering.config..")
+            .should().dependOnClassesThat().haveFullyQualifiedName("org.sunbird.serve.identity.api.IdentityResolver");
 }
