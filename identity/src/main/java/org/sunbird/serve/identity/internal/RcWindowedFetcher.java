@@ -1,10 +1,9 @@
-package com.sunbird.serve.volunteering.usermanagement.services;
+package org.sunbird.serve.identity.internal;
 
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.beans.factory.annotation.Value;
+import com.fasterxml.jackson.databind.JsonNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
-import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.time.Duration;
@@ -18,7 +17,6 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 
 /**
  * Fetches every record of an RC entity, working around RC's hard limit of 2000 results per list/search call.
@@ -37,9 +35,9 @@ import java.util.function.Function;
  * Safety: at most maxRequests calls per fetch. If the limit is reached the fetch fails with an exception,
  * so callers keep their previous data instead of using a partial result, and a bug cannot flood RC.
  */
-@Component
-@Slf4j
-public class RcWindowedFetcher {
+final class RcWindowedFetcher {
+
+    private static final Logger log = LoggerFactory.getLogger(RcWindowedFetcher.class);
 
     private static final int RC_MAX_RESULTS = 2000;
     private static final DateTimeFormatter RC_TS =
@@ -50,10 +48,7 @@ public class RcWindowedFetcher {
     private final int windowSize;
     private final int maxRequests;
 
-    public RcWindowedFetcher(@Qualifier("rcClient") WebClient rcClient,
-                             @Value("${rc.fetch.start:2023-08-01T00:00:00Z}") String start,
-                             @Value("${rc.fetch.window-size:2000}") int windowSize,
-                             @Value("${rc.fetch.max-requests:200}") int maxRequests) {
+    RcWindowedFetcher(WebClient rcClient, String start, int windowSize, int maxRequests) {
         this.rcClient = rcClient;
         this.start = Instant.parse(start);
         this.windowSize = Math.max(2, Math.min(windowSize, RC_MAX_RESULTS));
@@ -64,13 +59,13 @@ public class RcWindowedFetcher {
     }
 
     /**
-     * Returns all records of the entity created from rc.fetch.start until tomorrow, de-duplicated by id.
+     * Returns all records of the entity created from rc.fetch.start until tomorrow, de-duplicated by osid.
      *
      * @throws IllegalStateException if the request limit is reached (the result would be incomplete)
      */
-    public <T> List<T> fetchAll(String entity, Class<T> type, Function<T, String> idOf) {
+    List<JsonNode> fetchAll(String entity) {
         Instant end = Instant.now().plus(1, ChronoUnit.DAYS);
-        Map<String, T> byId = new LinkedHashMap<>();
+        Map<String, JsonNode> byId = new LinkedHashMap<>();
         Deque<Instant[]> pending = new ArrayDeque<>();
         pending.push(new Instant[]{start, end});
 
@@ -85,7 +80,7 @@ public class RcWindowedFetcher {
             Instant from = window[0];
             Instant to = window[1];
 
-            boolean full = !search(entity, type, from, to, windowSize - 1, windowSize, requests).isEmpty();
+            boolean full = !search(entity, from, to, windowSize - 1, windowSize, requests).isEmpty();
             long spanMs = Duration.between(from, to).toMillis();
 
             if (full && spanMs > 1) {
@@ -97,18 +92,18 @@ public class RcWindowedFetcher {
                 continue;
             }
 
-            List<T> page = search(entity, type, from, to, 0, windowSize, requests);
+            List<JsonNode> page = search(entity, from, to, 0, windowSize, requests);
             windows++;
             if (full) {
                 log.error("RC {} window {} .. {} still holds {} or more records at 1 ms width; some may be missing",
                         entity, RC_TS.format(from), RC_TS.format(to), windowSize);
             }
-            for (T item : page) {
-                String id = idOf.apply(item);
-                if (id == null) {
+            for (JsonNode item : page) {
+                JsonNode id = item.get("osid");
+                if (id == null || id.isNull()) {
                     withoutId++;
                 } else {
-                    byId.putIfAbsent(id, item);
+                    byId.putIfAbsent(id.asText(), item);
                 }
             }
         }
@@ -121,8 +116,7 @@ public class RcWindowedFetcher {
         return new ArrayList<>(byId.values());
     }
 
-    private <T> List<T> search(String entity, Class<T> type, Instant from, Instant to,
-                               int offset, int limit, int[] requests) {
+    private List<JsonNode> search(String entity, Instant from, Instant to, int offset, int limit, int[] requests) {
         if (++requests[0] > maxRequests) {
             throw new IllegalStateException("RC " + entity + " fetch stopped after " + maxRequests
                     + " requests (rc.fetch.max-requests); result would be incomplete");
@@ -132,13 +126,13 @@ public class RcWindowedFetcher {
                 "limit", limit,
                 "filters", Map.of("osCreatedAt", Map.of("between", List.of(RC_TS.format(from), RC_TS.format(to)))));
 
-        List<T> result = rcClient.post()
+        List<JsonNode> result = rcClient.post()
                 .uri("/" + entity + "/search")
                 .contentType(MediaType.APPLICATION_JSON)
                 .bodyValue(body)
                 .accept(MediaType.APPLICATION_JSON)
                 .retrieve()
-                .bodyToFlux(type)
+                .bodyToFlux(JsonNode.class)
                 .collectList()
                 .block();
         return result != null ? result : List.of();

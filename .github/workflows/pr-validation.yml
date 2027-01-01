@@ -1,0 +1,71 @@
+name: PR validation
+
+# Validates pull requests and pushes to main. Builds and tests only: nothing is deployed or pushed and no
+# secrets or cloud credentials are used. The existing deployment workflow (aws.yml) is unchanged.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Make wrapper executable
+        run: chmod +x gradlew
+
+      # Full build: compiles both modules, runs the root tests (including the API compatibility and
+      # ArchUnit boundary tests) and the Identity module tests. The Identity PostgreSQL migration tests use
+      # Testcontainers with the Docker daemon of the runner. Live Keycloak and Serve RC are not used.
+      - name: Build and test (root and :identity)
+        run: ./gradlew build --console=plain
+
+      - name: Identity module tests (explicit)
+        run: ./gradlew :identity:test --console=plain
+
+      - name: Package WAR
+        run: ./gradlew bootWar --console=plain
+
+      - name: Check the WAR contains the Identity module
+        run: |
+          set -e
+          war=$(ls build/libs/*SNAPSHOT.war | head -n 1)
+          unzip -l "$war" | grep -E 'WEB-INF/lib/identity-.*\.jar'
+          unzip -l "$war" | grep -E 'WEB-INF/lib/flyway-core-.*\.jar'
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            build/reports/tests/test
+            identity/build/reports/tests/test
+
+  docker-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: build-and-test
+    steps:
+      - uses: actions/checkout@v4
+
+      # Builds the image exactly as the deployment does, including its test run. Nothing is pushed.
+      - name: Build image (no push)
+        run: docker build -t sunbird-serve-volunteering:ci .

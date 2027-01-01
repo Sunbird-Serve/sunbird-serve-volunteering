@@ -3,10 +3,13 @@ package com.sunbird.serve.volunteering.usermanagement.services;
 import com.sunbird.serve.volunteering.config.ConflictException;
 import com.sunbird.serve.volunteering.config.ServiceUnavailableException;
 import com.sunbird.serve.volunteering.models.request.UserProfileRequest.UserProfileRequest;
-import com.sunbird.serve.volunteering.usermanagement.repositories.VolunteerManagementRepository;
+import com.sunbird.serve.volunteering.usermanagement.identity.LegacyUserMapper;
 
 import com.sunbird.serve.volunteering.models.request.UserRequest;
+import com.sunbird.serve.volunteering.models.response.IdResult;
+import com.sunbird.serve.volunteering.models.response.Params;
 import com.sunbird.serve.volunteering.models.response.RcUserResponse;
+import com.sunbird.serve.volunteering.models.response.UserResult;
 import com.sunbird.serve.volunteering.models.request.UserStatusRequest;
 import com.sunbird.serve.volunteering.models.request.AgencyUpdateRequest;
 import com.sunbird.serve.volunteering.models.response.Agency;
@@ -22,7 +25,17 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 import lombok.extern.slf4j.Slf4j;
+import org.sunbird.serve.identity.api.AccountSpec;
+import org.sunbird.serve.identity.api.CreatedUser;
+import org.sunbird.serve.identity.api.IdentityAccountException;
+import org.sunbird.serve.identity.api.IdentityCapability;
+import org.sunbird.serve.identity.api.IdentityConflictException;
+import org.sunbird.serve.identity.api.IdentityDeletionRefusedException;
+import org.sunbird.serve.identity.api.IdentityOperationException;
+import org.sunbird.serve.identity.api.IdentityUnavailableException;
+import org.sunbird.serve.identity.api.IdentityUser;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.List;
 import java.util.Optional;
@@ -35,27 +48,28 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
 
-
+/**
+ * The legacy /user API. Common user management is delegated to the Identity module; this class keeps
+ * what belongs to volunteering: user profiles, the welcome email, role and agency handling, and the
+ * legacy request and response shapes.
+ */
 @Service
 @Slf4j
 public class UserManagementService {
 
     private final RcService rcService;
-    private final UserCacheService userCacheService;
+    private final IdentityCapability identity;
     private final KeycloakAdminService keycloakAdminService;
-    private final VolunteerManagementRepository volunteerManagementRepository;
 
-    // Serialises create/update calls for the same email (or the same user for profiles) within this instance
+    // Serialises profile creation for the same user within this instance
     private static final int LOCK_STRIPES = 64;
     private final Object[] keyLocks = new Object[LOCK_STRIPES];
 
      @Autowired
-    public UserManagementService(RcService rcService, UserCacheService userCacheService, KeycloakAdminService keycloakAdminService,
-                                 VolunteerManagementRepository volunteerManagementRepository) {
+    public UserManagementService(RcService rcService, IdentityCapability identity, KeycloakAdminService keycloakAdminService) {
         this.rcService = rcService;
-        this.userCacheService = userCacheService;
+        this.identity = identity;
         this.keycloakAdminService = keycloakAdminService;
-        this.volunteerManagementRepository = volunteerManagementRepository;
         for (int i = 0; i < LOCK_STRIPES; i++) {
             keyLocks[i] = new Object();
         }
@@ -63,48 +77,6 @@ public class UserManagementService {
 
     private Object lockFor(String key) {
         return keyLocks[(key.hashCode() & 0x7fffffff) % LOCK_STRIPES];
-    }
-
-    /**
-     * Trims and lowercases the request email in place and returns it, or null if there is none.
-     * Emails are the unique key for users, so they are stored in this one form.
-     */
-    private String normalizeRequestEmail(UserRequest userRequest) {
-        if (userRequest.getContactDetails() == null || userRequest.getContactDetails().getEmail() == null) {
-            return null;
-        }
-        String email = userRequest.getContactDetails().getEmail().trim().toLowerCase();
-        if (email.isEmpty()) {
-            return null;
-        }
-        userRequest.getContactDetails().setEmail(email);
-        return email;
-    }
-
-    /** Duplicate checks read the user cache, so it must have loaded at least once. */
-    private void ensureCacheLoaded() {
-        if (!userCacheService.isLoaded()) {
-            userCacheService.refreshCache();
-            if (!userCacheService.isLoaded()) {
-                throw new ServiceUnavailableException("The user directory is not ready yet. Please retry in a few seconds.");
-            }
-        }
-    }
-
-    /**
-     * Throws ConflictException if another user already has this email.
-     * exceptUserId is the user being updated (their own email is not a conflict); null when creating.
-     */
-    private void assertEmailAvailable(String email, String exceptUserId) {
-        Optional<User> existing = userCacheService.getUserByEmail(email);
-        if (existing.isPresent()) {
-            if (exceptUserId == null || !exceptUserId.equals(existing.get().getOsid())) {
-                throw new ConflictException("A user with email '" + email + "' already exists");
-            }
-        } else if (userCacheService.emailExists(email)) {
-            // created moments ago and not in the cache snapshot yet
-            throw new ConflictException("A user with email '" + email + "' already exists");
-        }
     }
 
     @Autowired
@@ -119,19 +91,16 @@ public class UserManagementService {
     public ResponseEntity<User> getUserById(String userId, Map<String, String> headers) {
         try {
             log.info("Fetching user by ID: {}", userId);
-            User user = rcService.getUserById(userId);
-            if (user == null) {
+            Optional<IdentityUser> user = identity.findById(userId);
+            if (user.isEmpty()) {
                 log.warn("User not found with ID: {}", userId);
                 return ResponseEntity.notFound().build();
             }
             log.info("Successfully fetched user: {}", userId);
-            return ResponseEntity.ok(user);
-        } catch (WebClientResponseException e) {
+            return ResponseEntity.ok(LegacyUserMapper.toLegacy(user.get()));
+        } catch (IdentityOperationException e) {
             log.error("Error fetching user by ID {}: {}", userId, e.getMessage());
-            if (e.getStatusCode() == HttpStatus.NOT_FOUND) {
-                return ResponseEntity.notFound().build();
-            }
-            return ResponseEntity.status(e.getStatusCode()).build();
+            return ResponseEntity.status(e.getHttpStatus()).build();
         } catch (Exception e) {
             log.error("Unexpected error fetching user by ID {}: {}", userId, e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
@@ -140,36 +109,36 @@ public class UserManagementService {
 
     public ResponseEntity<User> getUserByEmail(String email, Map<String, String> headers) {
         try {
-            log.info("Fetching user by email: {}", email);
-            Optional<User> cachedUser = userCacheService.getUserByEmail(email);
-            
+            log.info("Fetching user by email");
+            Optional<IdentityUser> cachedUser = identity.findByEmail(email);
+
             if (cachedUser.isEmpty()) {
-                log.warn("No user found with email: {}", email);
+                log.warn("No user found by email");
                 return ResponseEntity.notFound().build();
             }
-            
-            log.info("Successfully fetched user by email: {}", email);
-            return ResponseEntity.ok(cachedUser.get());
+
+            log.info("Successfully fetched user by email");
+            return ResponseEntity.ok(LegacyUserMapper.toLegacy(cachedUser.get()));
         } catch (Exception e) {
-            log.error("Error fetching user by email {}: {}", email, e.getMessage(), e);
+            log.error("Error fetching user by email: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
     }
 
     public ResponseEntity<User> getUserByMobile(String mobile, Map<String, String> headers) {
         try {
-            log.info("Fetching user by mobile: {}", mobile);
-            Optional<User> cachedUser = userCacheService.getUserByMobile(mobile);
+            log.info("Fetching user by mobile");
+            Optional<IdentityUser> cachedUser = identity.findByMobile(mobile);
 
             if (cachedUser.isEmpty()) {
-                log.warn("No user found with mobile: {}", mobile);
+                log.warn("No user found by mobile");
                 return ResponseEntity.notFound().build();
             }
 
-            log.info("Successfully fetched user by mobile: {}", mobile);
-            return ResponseEntity.ok(cachedUser.get());
+            log.info("Successfully fetched user by mobile");
+            return ResponseEntity.ok(LegacyUserMapper.toLegacy(cachedUser.get()));
         } catch (Exception e) {
-            log.error("Error fetching user by mobile {}: {}", mobile, e.getMessage(), e);
+            log.error("Error fetching user by mobile: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
     }
@@ -177,11 +146,10 @@ public class UserManagementService {
     public ResponseEntity<List<User>> getUserByStatus(String status, Map<String, String> headers) {
         try {
             log.info("Fetching users by status: {}", status);
-            List<User> allUsers = userCacheService.getAllUsers();
-            List<User> statusUsers = allUsers.stream()
+            List<User> statusUsers = legacyUsers().stream()
                     .filter(s -> s.getStatus() != null && s.getStatus().equalsIgnoreCase(status))
                     .collect(Collectors.toList());
-            
+
             log.info("Found {} users with status: {}", statusUsers.size(), status);
             return ResponseEntity.ok(statusUsers);
         } catch (Exception e) {
@@ -193,11 +161,10 @@ public class UserManagementService {
     public ResponseEntity<List<User>> getUserByAgencyId(String agencyId, Map<String, String> headers) {
         try {
             log.info("Fetching users by agency ID: {}", agencyId);
-            List<User> allUsers = userCacheService.getAllUsers();
-            List<User> agencyUsers = allUsers.stream()
+            List<User> agencyUsers = legacyUsers().stream()
                     .filter(s -> s.getAgencyId() != null && s.getAgencyId().equalsIgnoreCase(agencyId))
                     .collect(Collectors.toList());
-            
+
             log.info("Found {} users for agency: {}", agencyUsers.size(), agencyId);
             return ResponseEntity.ok(agencyUsers);
         } catch (Exception e) {
@@ -210,8 +177,8 @@ public class UserManagementService {
     public ResponseEntity<List<User>> getAllUsers(Map<String, String> headers) {
         try {
             log.info("Fetching all active users");
-            // From the cache: a direct RC search is capped (500 here, 2000 by RC) and would miss users
-            List<User> activeUsers = userCacheService.getAllUsers().stream()
+            // From the snapshot: a direct RC search is capped (500 here, 2000 by RC) and would miss users
+            List<User> activeUsers = legacyUsers().stream()
                     .filter(u -> "Active".equals(u.getStatus()))
                     .collect(Collectors.toList());
             log.info("Successfully fetched {} active users", activeUsers.size());
@@ -225,7 +192,7 @@ public class UserManagementService {
     public ResponseEntity<List<User>> getUsers(Map<String, String> headers) {
         try {
             log.info("Fetching all users (alternative method)");
-            List<User> allUsers = userCacheService.getAllUsers();
+            List<User> allUsers = legacyUsers();
             log.info("Successfully fetched {} users", allUsers.size());
             return ResponseEntity.ok(allUsers);
         } catch (Exception e) {
@@ -234,28 +201,16 @@ public class UserManagementService {
         }
     }
 
-   
-    public ResponseEntity<RcUserResponse> createUser(UserRequest userRequest, Map<String, String> headers) {
-        String email = normalizeRequestEmail(userRequest);
-        if (email == null) {
-            return doCreateUser(userRequest, null);
-        }
-        ensureCacheLoaded();
-        synchronized (lockFor(email)) {
-            assertEmailAvailable(email, null);
-            return doCreateUser(userRequest, email);
-        }
+    private List<User> legacyUsers() {
+        return identity.listUsers().stream().map(LegacyUserMapper::toLegacy).collect(Collectors.toList());
     }
 
-    private ResponseEntity<RcUserResponse> doCreateUser(UserRequest userRequest, String email) {
+
+    public ResponseEntity<RcUserResponse> createUser(UserRequest userRequest, Map<String, String> headers) {
         try {
-            log.info("Creating new user with email: {}", 
-                userRequest.getContactDetails() != null ? userRequest.getContactDetails().getEmail() : "N/A");
-            ResponseEntity<RcUserResponse> response = rcService.createUser(userRequest);
-            log.info("Successfully created user with status: {}", response.getStatusCode());
-            // Remember the email right away so a second request for it is rejected, then refresh the cache
-            userCacheService.registerEmail(email);
-            userCacheService.invalidate();
+            log.info("Creating new user");
+            CreatedUser created = identity.createUser(LegacyUserMapper.toIdentity(userRequest), null);
+            log.info("Successfully created user");
 
             // Assign Keycloak realm roles after successful user creation
             assignKeycloakRoles(userRequest.getRole());
@@ -263,10 +218,14 @@ public class UserManagementService {
             // Set agencyId/agencyType as Keycloak user attributes (mapped to JWT claims)
             setKeycloakUserAttributes(userRequest.getAgencyId(), null);
 
-            return ResponseEntity.status(response.getStatusCode()).body(response.getBody());
-        } catch (WebClientResponseException e) {
+            return ResponseEntity.ok(registryResponse("sunbird-rc.registry.post", created.userId()));
+        } catch (IdentityConflictException e) {
+            throw new ConflictException(e.getMessage());
+        } catch (IdentityUnavailableException e) {
+            throw new ServiceUnavailableException(e.getMessage());
+        } catch (IdentityOperationException e) {
             log.error("Error creating user: {}", e.getMessage());
-            return ResponseEntity.status(e.getStatusCode()).build();
+            return ResponseEntity.status(e.getHttpStatus()).build();
         } catch (Exception e) {
             log.error("Unexpected error creating user: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
@@ -275,23 +234,11 @@ public class UserManagementService {
 
     /**
      * Onboards a new user: creates them in Keycloak with a temporary password (their mobile number),
-     * assigns the requested roles and agency attributes, then registers them in RC.
+     * assigns the requested roles and agency attributes, and registers them in RC.
      * Intended for admin-initiated user creation (nCoordinator, vCoordinator, etc.).
-     * If RC registration fails, the Keycloak user is deleted as a rollback.
+     * If RC registration fails, the Keycloak user is deleted as a rollback (done by the Identity module).
      */
     public ResponseEntity<RcUserResponse> onboardUser(UserRequest userRequest, Map<String, String> headers) {
-        String normalizedEmail = normalizeRequestEmail(userRequest);
-        if (normalizedEmail == null) {
-            return doOnboardUser(userRequest, headers);
-        }
-        ensureCacheLoaded();
-        synchronized (lockFor(normalizedEmail)) {
-            assertEmailAvailable(normalizedEmail, null);
-            return doOnboardUser(userRequest, headers);
-        }
-    }
-
-    private ResponseEntity<RcUserResponse> doOnboardUser(UserRequest userRequest, Map<String, String> headers) {
         String email = userRequest.getContactDetails() != null ? userRequest.getContactDetails().getEmail() : null;
         String mobile = userRequest.getContactDetails() != null ? userRequest.getContactDetails().getMobile() : null;
         String fullname = userRequest.getIdentityDetails() != null ? userRequest.getIdentityDetails().getFullname() : null;
@@ -305,9 +252,9 @@ public class UserManagementService {
             lastName = fullname.substring(idx + 1);
         }
 
-        log.info("Onboarding user with email: {}", email);
+        log.info("Onboarding user");
 
-        // Step 1: Look up agency to derive agencyType
+        // Look up agency to derive agencyType (volunteering data, so it stays here)
         String agencyType = null;
         if (userRequest.getAgencyId() != null && !userRequest.getAgencyId().isBlank()) {
             try {
@@ -323,74 +270,70 @@ public class UserManagementService {
             }
         }
 
-        // Step 2: Create user in Keycloak — password defaults to mobile number
-        String keycloakUserId = keycloakAdminService.createKeycloakUser(email, firstName, lastName, mobile);
-        if (keycloakUserId == null) {
-            log.error("Failed to create Keycloak user for email '{}', aborting onboarding", email);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-        }
-
-        // Step 3: Assign roles to the new Keycloak user
-        if (userRequest.getRole() != null) {
-            for (String role : userRequest.getRole()) {
-                keycloakAdminService.assignRealmRole(keycloakUserId, role);
-            }
-        }
-
-        // Step 4: Set agencyId and agencyType on the new Keycloak user
-        keycloakAdminService.setUserAttributes(keycloakUserId, userRequest.getAgencyId(), agencyType);
-
-        // Step 5: Register user in RC
         try {
-            ResponseEntity<RcUserResponse> rcResponse = rcService.createUser(userRequest);
-            log.info("Successfully onboarded user '{}' with RC status: {}", email, rcResponse.getStatusCode());
-            userCacheService.registerEmail(email);
-            userCacheService.invalidate();
-            return ResponseEntity.status(rcResponse.getStatusCode()).body(rcResponse.getBody());
-        } catch (WebClientResponseException e) {
-            log.error("RC registration failed for user '{}' after Keycloak creation: {} - Response body: {}",
-                    email, e.getMessage(), e.getResponseBodyAsString());
-            // Rollback: delete the Keycloak user to avoid orphaned accounts
-            keycloakAdminService.deleteKeycloakUser(keycloakUserId);
-            return ResponseEntity.status(e.getStatusCode()).build();
+            // Account password defaults to the mobile number and must be changed at first sign-in.
+            // Roles and agency attributes go on the new Keycloak account right after it exists and before the
+            // User is registered in RC, as before. Their failures are logged and ignored, as before.
+            final String agencyIdForAccount = userRequest.getAgencyId();
+            final String agencyTypeForAccount = agencyType;
+            AccountSpec account = new AccountSpec(firstName, lastName, mobile, true, accountId -> {
+                if (userRequest.getRole() != null) {
+                    for (String role : userRequest.getRole()) {
+                        keycloakAdminService.assignRealmRole(accountId, role);
+                    }
+                }
+                keycloakAdminService.setUserAttributes(accountId, agencyIdForAccount, agencyTypeForAccount);
+            });
+            CreatedUser created = identity.createUser(LegacyUserMapper.toIdentity(userRequest), account);
+            log.info("Successfully onboarded user");
+
+            return ResponseEntity.ok(registryResponse("sunbird-rc.registry.post", created.userId()));
+        } catch (IdentityConflictException e) {
+            throw new ConflictException(e.getMessage());
+        } catch (IdentityUnavailableException e) {
+            throw new ServiceUnavailableException(e.getMessage());
+        } catch (IdentityAccountException e) {
+            log.error("Failed to create Keycloak account, aborting onboarding: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
+        } catch (IdentityOperationException e) {
+            log.error("RC registration failed after Keycloak account creation: {}", e.getMessage());
+            return ResponseEntity.status(e.getHttpStatus()).build();
         } catch (Exception e) {
-            log.error("Unexpected error during RC registration for user '{}': {}", email, e.getMessage(), e);
-            keycloakAdminService.deleteKeycloakUser(keycloakUserId);
+            log.error("Unexpected error during onboarding: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
     }
 
 
     public ResponseEntity<RcUserResponse> updateUser(String userId, UserRequest userRequest, Map<String, String> headers) {
-        String email = normalizeRequestEmail(userRequest);
-        if (email == null) {
-            return doUpdateUser(userId, userRequest, null);
-        }
-        ensureCacheLoaded();
-        synchronized (lockFor(email)) {
-            assertEmailAvailable(email, userId);
-            return doUpdateUser(userId, userRequest, email);
-        }
-    }
-
-    private ResponseEntity<RcUserResponse> doUpdateUser(String userId, UserRequest userRequest, String email) {
         try {
             log.info("Updating user with ID: {}", userId);
-            ResponseEntity<RcUserResponse> response = rcService.updateUser(userRequest, userId);
-            log.info("Successfully updated user with status: {}", response.getStatusCode());
-            if (email != null) {
-                // the email may have changed, so keep it reserved and refresh the cache
-                userCacheService.registerEmail(email);
-                userCacheService.invalidate();
-            }
-            return ResponseEntity.status(response.getStatusCode()).body(response.getBody());
-        } catch (WebClientResponseException e) {
+            identity.updateUser(userId, LegacyUserMapper.toIdentity(userRequest));
+            log.info("Successfully updated user");
+            return ResponseEntity.ok(registryResponse("sunbird-rc.registry.update", null));
+        } catch (IdentityConflictException e) {
+            throw new ConflictException(e.getMessage());
+        } catch (IdentityUnavailableException e) {
+            throw new ServiceUnavailableException(e.getMessage());
+        } catch (IdentityOperationException e) {
             log.error("Error updating user {}: {}", userId, e.getMessage());
-            return ResponseEntity.status(e.getStatusCode()).build();
+            return ResponseEntity.status(e.getHttpStatus()).build();
         } catch (Exception e) {
             log.error("Unexpected error updating user {}: {}", userId, e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
+    }
+
+    /** The answer the registry used to give, rebuilt because Identity does not expose registry responses. */
+    private static RcUserResponse registryResponse(String id, String userId) {
+        return RcUserResponse.builder()
+                .id(id)
+                .ver("1.0")
+                .ets(System.currentTimeMillis())
+                .result(userId == null ? null : UserResult.builder().Users(IdResult.builder().osid(userId).build()).build())
+                .params(Params.builder().resmsgid("").msgid("").err("").errmsg("").status("SUCCESSFUL").build())
+                .responseCode("OK")
+                .build();
     }
 
     public ResponseEntity<RcUserProfileResponse> createUserProfile(UserProfileRequest userProfileRequest, Map<String, String> headers) {
@@ -462,12 +405,12 @@ public class UserManagementService {
             List<UserProfile> filteredProfiles = allUserProfiles.stream()
                 .filter(profile -> profile.getUserId() != null && profile.getUserId().equals(userId))
                 .collect(Collectors.toList());
-        
+
             if (filteredProfiles.isEmpty()) {
                 log.warn("No user profile found for user ID: {}", userId);
                 return ResponseEntity.notFound().build();
             }
-            
+
             UserProfile userProfile = filteredProfiles.get(0);
             log.info("Successfully fetched user profile for user: {}", userId);
             return ResponseEntity.ok(userProfile);
@@ -481,36 +424,24 @@ public class UserManagementService {
      * Deletes a user and the user's profiles from the registry.
      * Refused with 409 if the user has volunteering hours, because deleting would leave those rows
      * pointing at nobody. Set such users to Inactive instead.
+     * The hours check and the profile deletion run as a deletion participant
+     * (VolunteeringUserDeletionParticipant) inside the Identity module's delete.
      * Needs, nominations and fulfillments belong to other services and are not checked here.
      * The user's Keycloak account is not touched.
      */
     public ResponseEntity<Void> deleteUser(String userId, Map<String, String> headers) {
         try {
             log.info("Deleting user: {}", userId);
-            User user = rcService.getUserById(userId);
-            if (user == null) {
+            if (!identity.deleteUser(userId)) {
                 return ResponseEntity.notFound().build();
             }
-            if (volunteerManagementRepository.existsByUserId(userId)) {
-                throw new ConflictException("User '" + userId + "' has volunteering hours and cannot be deleted. Set the user to Inactive instead.");
-            }
-
-            List<UserProfile> profiles = rcService.getUserProfiles(userId);
-            if (profiles != null) {
-                for (UserProfile profile : profiles) {
-                    if (userId.equals(profile.getUserId()) && profile.getOsid() != null) {
-                        rcService.deleteUserProfile(profile.getOsid());
-                        log.info("Deleted profile {} of user {}", profile.getOsid(), userId);
-                    }
-                }
-            }
-
-            rcService.deleteUser(userId);
-            String email = user.getContactDetails() != null ? user.getContactDetails().getEmail() : null;
-            userCacheService.evict(userId, email);
-            userCacheService.invalidate();
             log.info("Deleted user: {}", userId);
             return ResponseEntity.noContent().build();
+        } catch (IdentityDeletionRefusedException e) {
+            throw new ConflictException(e.getMessage());
+        } catch (IdentityOperationException e) {
+            log.error("Error deleting user {}: {}", userId, e.getMessage());
+            return ResponseEntity.status(e.getHttpStatus()).build();
         } catch (WebClientResponseException e) {
             log.error("Error deleting user {}: {}", userId, e.getMessage());
             return ResponseEntity.status(e.getStatusCode()).build();
@@ -536,9 +467,10 @@ public class UserManagementService {
         }
     }
 
+    /** Volunteer welcome email. Sent by the volunteer profile flow, never by generic user creation. */
     public void sendEmail(String email, String volunteerName) {
         try {
-            log.info("Sending welcome email to: {} for volunteer: {}", email, volunteerName);
+            log.info("Sending welcome email");
             MimeMessage mimeMessage = javaMailSender.createMimeMessage();
             MimeMessageHelper mimeMessageHelper = new MimeMessageHelper(mimeMessage, true, "utf-8");
             mimeMessageHelper.setFrom(mailFrom, mailFromName);
@@ -558,25 +490,28 @@ public class UserManagementService {
                     "Admin",true);
 
             javaMailSender.send(mimeMessage);
-            log.info("Successfully sent welcome email to: {}", email);
+            log.info("Sent welcome email");
 
         } catch (MessagingException e) {
-            log.error("Error sending email to {}: {}", email, e.getMessage(), e);
+            log.error("Error sending welcome email: {}", e.getMessage(), e);
             // Don't throw exception as email failure shouldn't break the main flow
         } catch (Exception e) {
-            log.error("Unexpected error sending email to {}: {}", email, e.getMessage(), e);
+            log.error("Unexpected error sending welcome email: {}", e.getMessage(), e);
         }
     }
 
     public ResponseEntity<User> updateUserStatus(String userId, UserStatusRequest userStatusRequest, Map<String, String> headers) {
         try {
             log.info("Updating user status for user ID: {} to status: {}", userId, userStatusRequest.getStatus());
-            ResponseEntity<User> response = rcService.updateUserStatus(userId, userStatusRequest);
-            log.info("Successfully updated user status with status: {}", response.getStatusCode());
-            return ResponseEntity.status(response.getStatusCode()).body(response.getBody());
-        } catch (WebClientResponseException e) {
+            Map<String, Object> attributes = new LinkedHashMap<>();
+            putIfNotNull(attributes, LegacyUserMapper.STATUS, userStatusRequest.getStatus());
+            putIfNotNull(attributes, LegacyUserMapper.SEND, userStatusRequest.getSend());
+            identity.updateUser(userId, LegacyUserMapper.attributePatch(attributes));
+            log.info("Successfully updated user status");
+            return ResponseEntity.ok(new User());
+        } catch (IdentityOperationException e) {
             log.error("Error updating user status for user {}: {}", userId, e.getMessage());
-            return ResponseEntity.status(e.getStatusCode()).build();
+            return ResponseEntity.status(e.getHttpStatus()).build();
         } catch (Exception e) {
             log.error("Unexpected error updating user status for user {}: {}", userId, e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
@@ -586,15 +521,24 @@ public class UserManagementService {
     public ResponseEntity<User> updateUserAgency(String userId, AgencyUpdateRequest agencyUpdateRequest, Map<String, String> headers) {
         try {
             log.info("Updating user agency for user ID: {} to agency: {}", userId, agencyUpdateRequest.getAgencyId());
-            ResponseEntity<User> response = rcService.updateUserAgency(userId, agencyUpdateRequest);
-            log.info("Successfully updated user agency with status: {}", response.getStatusCode());
-            return ResponseEntity.status(response.getStatusCode()).body(response.getBody());
-        } catch (WebClientResponseException e) {
+            Map<String, Object> attributes = new LinkedHashMap<>();
+            putIfNotNull(attributes, LegacyUserMapper.AGENCY_ID, agencyUpdateRequest.getAgencyId());
+            putIfNotNull(attributes, LegacyUserMapper.SEND, agencyUpdateRequest.getSend());
+            identity.updateUser(userId, LegacyUserMapper.attributePatch(attributes));
+            log.info("Successfully updated user agency");
+            return ResponseEntity.ok(new User());
+        } catch (IdentityOperationException e) {
             log.error("Error updating user agency for user {}: {}", userId, e.getMessage());
-            return ResponseEntity.status(e.getStatusCode()).build();
+            return ResponseEntity.status(e.getHttpStatus()).build();
         } catch (Exception e) {
             log.error("Unexpected error updating user agency for user {}: {}", userId, e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
+        }
+    }
+
+    private static void putIfNotNull(Map<String, Object> map, String key, Object value) {
+        if (value != null) {
+            map.put(key, value);
         }
     }
 

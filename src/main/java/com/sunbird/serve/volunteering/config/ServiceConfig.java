@@ -22,6 +22,10 @@ public class ServiceConfig {
     @Value("${rc.service.base-url}")
     private String rcServiceBaseUrl;
 
+    // Logs every request and response body (user data) at DEBUG. Keep off except for short, controlled diagnosis.
+    @Value("${rc.client.wiretap:false}")
+    private boolean rcWiretap;
+
     @Bean(name = "rcClient")
     public WebClient rcClient() throws IOException {
         // Connection pool: max 20 connections, pending queue max 100
@@ -34,7 +38,7 @@ public class ServiceConfig {
         HttpClient httpClient = HttpClient.create(provider)
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 10000)
                 .responseTimeout(Duration.ofSeconds(60))
-                .wiretap(true);
+                .wiretap(rcWiretap);
 
         // RC rejects null fields — configure ObjectMapper to omit nulls when serializing requests
         ObjectMapper rcObjectMapper = new ObjectMapper()

@@ -1,8 +1,9 @@
 pluginManagement {
 	repositories {
-		maven { url 'https://repo.spring.io/milestone' }
-		maven { url 'https://repo.spring.io/snapshot' }
 		gradlePluginPortal()
 	}
 }
 rootProject.name = 'volunteering'
+
+// Reusable Identity module (ADR #104, issue #109). Volunteering depends on it, never the reverse.
+include 'identity'
