@@ -109,36 +109,36 @@ public class UserManagementService {
 
     public ResponseEntity<User> getUserByEmail(String email, Map<String, String> headers) {
         try {
-            log.info("Fetching user by email: {}", email);
+            log.info("Fetching user by email");
             Optional<IdentityUser> cachedUser = identity.findByEmail(email);
 
             if (cachedUser.isEmpty()) {
-                log.warn("No user found with email: {}", email);
+                log.warn("No user found by email");
                 return ResponseEntity.notFound().build();
             }
 
-            log.info("Successfully fetched user by email: {}", email);
+            log.info("Successfully fetched user by email");
             return ResponseEntity.ok(LegacyUserMapper.toLegacy(cachedUser.get()));
         } catch (Exception e) {
-            log.error("Error fetching user by email {}: {}", email, e.getMessage(), e);
+            log.error("Error fetching user by email: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
     }
 
     public ResponseEntity<User> getUserByMobile(String mobile, Map<String, String> headers) {
         try {
-            log.info("Fetching user by mobile: {}", mobile);
+            log.info("Fetching user by mobile");
             Optional<IdentityUser> cachedUser = identity.findByMobile(mobile);
 
             if (cachedUser.isEmpty()) {
-                log.warn("No user found with mobile: {}", mobile);
+                log.warn("No user found by mobile");
                 return ResponseEntity.notFound().build();
             }
 
-            log.info("Successfully fetched user by mobile: {}", mobile);
+            log.info("Successfully fetched user by mobile");
             return ResponseEntity.ok(LegacyUserMapper.toLegacy(cachedUser.get()));
         } catch (Exception e) {
-            log.error("Error fetching user by mobile {}: {}", mobile, e.getMessage(), e);
+            log.error("Error fetching user by mobile: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
     }
@@ -208,8 +208,7 @@ public class UserManagementService {
 
     public ResponseEntity<RcUserResponse> createUser(UserRequest userRequest, Map<String, String> headers) {
         try {
-            log.info("Creating new user with email: {}",
-                userRequest.getContactDetails() != null ? userRequest.getContactDetails().getEmail() : "N/A");
+            log.info("Creating new user");
             CreatedUser created = identity.createUser(LegacyUserMapper.toIdentity(userRequest), null);
             log.info("Successfully created user");
 
@@ -253,7 +252,7 @@ public class UserManagementService {
             lastName = fullname.substring(idx + 1);
         }
 
-        log.info("Onboarding user with email: {}", email);
+        log.info("Onboarding user");
 
         // Look up agency to derive agencyType (volunteering data, so it stays here)
         String agencyType = null;
@@ -272,18 +271,21 @@ public class UserManagementService {
         }
 
         try {
-            // Account password defaults to the mobile number and must be changed at first sign-in
-            AccountSpec account = new AccountSpec(firstName, lastName, mobile, true);
-            CreatedUser created = identity.createUser(LegacyUserMapper.toIdentity(userRequest), account);
-            log.info("Successfully onboarded user '{}'", email);
-
-            // Roles and agency attributes go on the new Keycloak account
-            if (userRequest.getRole() != null) {
-                for (String role : userRequest.getRole()) {
-                    keycloakAdminService.assignRealmRole(created.accountId(), role);
+            // Account password defaults to the mobile number and must be changed at first sign-in.
+            // Roles and agency attributes go on the new Keycloak account right after it exists and before the
+            // User is registered in RC, as before. Their failures are logged and ignored, as before.
+            final String agencyIdForAccount = userRequest.getAgencyId();
+            final String agencyTypeForAccount = agencyType;
+            AccountSpec account = new AccountSpec(firstName, lastName, mobile, true, accountId -> {
+                if (userRequest.getRole() != null) {
+                    for (String role : userRequest.getRole()) {
+                        keycloakAdminService.assignRealmRole(accountId, role);
+                    }
                 }
-            }
-            keycloakAdminService.setUserAttributes(created.accountId(), userRequest.getAgencyId(), agencyType);
+                keycloakAdminService.setUserAttributes(accountId, agencyIdForAccount, agencyTypeForAccount);
+            });
+            CreatedUser created = identity.createUser(LegacyUserMapper.toIdentity(userRequest), account);
+            log.info("Successfully onboarded user");
 
             return ResponseEntity.ok(registryResponse("sunbird-rc.registry.post", created.userId()));
         } catch (IdentityConflictException e) {
@@ -291,13 +293,13 @@ public class UserManagementService {
         } catch (IdentityUnavailableException e) {
             throw new ServiceUnavailableException(e.getMessage());
         } catch (IdentityAccountException e) {
-            log.error("Failed to create Keycloak user for email '{}', aborting onboarding: {}", email, e.getMessage());
+            log.error("Failed to create Keycloak account, aborting onboarding: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         } catch (IdentityOperationException e) {
-            log.error("RC registration failed for user '{}' after Keycloak creation: {}", email, e.getMessage());
+            log.error("RC registration failed after Keycloak account creation: {}", e.getMessage());
             return ResponseEntity.status(e.getHttpStatus()).build();
         } catch (Exception e) {
-            log.error("Unexpected error during onboarding of user '{}': {}", email, e.getMessage(), e);
+            log.error("Unexpected error during onboarding: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
     }
@@ -468,7 +470,7 @@ public class UserManagementService {
     /** Volunteer welcome email. Sent by the volunteer profile flow, never by generic user creation. */
     public void sendEmail(String email, String volunteerName) {
         try {
-            log.info("Sending welcome email to: {} for volunteer: {}", email, volunteerName);
+            log.info("Sending welcome email");
             MimeMessage mimeMessage = javaMailSender.createMimeMessage();
             MimeMessageHelper mimeMessageHelper = new MimeMessageHelper(mimeMessage, true, "utf-8");
             mimeMessageHelper.setFrom(mailFrom, mailFromName);
@@ -488,13 +490,13 @@ public class UserManagementService {
                     "Admin",true);
 
             javaMailSender.send(mimeMessage);
-            log.info("Successfully sent welcome email to: {}", email);
+            log.info("Sent welcome email");
 
         } catch (MessagingException e) {
-            log.error("Error sending email to {}: {}", email, e.getMessage(), e);
+            log.error("Error sending welcome email: {}", e.getMessage(), e);
             // Don't throw exception as email failure shouldn't break the main flow
         } catch (Exception e) {
-            log.error("Unexpected error sending email to {}: {}", email, e.getMessage(), e);
+            log.error("Unexpected error sending welcome email: {}", e.getMessage(), e);
         }
     }
 

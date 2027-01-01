@@ -7,6 +7,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.context.annotation.Bean;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.sunbird.serve.identity.api.AccountProvisioner;
+import org.sunbird.serve.identity.api.HostAttributePolicy;
 import org.sunbird.serve.identity.api.IdentityCapability;
 import org.sunbird.serve.identity.api.UserDeletionParticipant;
 import org.sunbird.serve.identity.internal.DefaultIdentityCapability;
@@ -28,8 +29,9 @@ public class IdentityAutoConfiguration {
             @Value("${rc.service.base-url}") String baseUrl,
             @Value("${rc.fetch.start:2023-08-01T00:00:00Z}") String fetchStart,
             @Value("${rc.fetch.window-size:2000}") int windowSize,
-            @Value("${rc.fetch.max-requests:200}") int maxRequests) {
-        return new RcUserClient(baseUrl, fetchStart, windowSize, maxRequests);
+            @Value("${rc.fetch.max-requests:200}") int maxRequests,
+            @Value("${identity.registry.wiretap:false}") boolean wiretap) {
+        return new RcUserClient(baseUrl, fetchStart, windowSize, maxRequests, wiretap);
     }
 
     @Bean
@@ -51,7 +53,9 @@ public class IdentityAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean(IdentityCapability.class)
     public IdentityCapability identityCapability(RcUserClient client, UserCache cache, AccountProvisioner accounts,
-                                                 ObjectProvider<UserDeletionParticipant> participants) {
-        return new DefaultIdentityCapability(client, cache, accounts, participants.orderedStream().toList());
+                                                 ObjectProvider<UserDeletionParticipant> participants,
+                                                 ObjectProvider<HostAttributePolicy> attributePolicy) {
+        return new DefaultIdentityCapability(client, cache, accounts, participants.orderedStream().toList(),
+                attributePolicy.getIfAvailable());
     }
 }

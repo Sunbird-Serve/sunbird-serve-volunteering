@@ -36,6 +36,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -199,7 +200,12 @@ class UserManagementServiceTest {
 
     @Test
     void onboardUser_CreatesAccountWithMobileAsTemporaryPasswordAndAssignsRoles() {
-        when(identity.createUser(any(), any())).thenReturn(new CreatedUser("new-id", "kc-1"));
+        // the Identity module runs the host step once the account exists, before the registry User is created
+        when(identity.createUser(any(), any())).thenAnswer(inv -> {
+            AccountSpec spec = inv.getArgument(1);
+            spec.afterAccountCreated().accept("kc-1");
+            return new CreatedUser("new-id", "kc-1");
+        });
         UserRequest request = createValidUserRequest();
 
         ResponseEntity<RcUserResponse> response = userManagementService.onboardUser(request, headers);
@@ -213,6 +219,14 @@ class UserManagementServiceTest {
         assertEquals("User", spec.getValue().lastName());
         verify(keycloakAdminService).assignRealmRole("kc-1", "Volunteer");
         verify(keycloakAdminService).setUserAttributes(eq("kc-1"), eq("test-agency"), any());
+    }
+
+    @Test
+    void onboardUser_RegistryFailure_ReportsRegistryStatus() {
+        when(identity.createUser(any(), any())).thenThrow(new IdentityOperationException(500, "rc down", null));
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR,
+                userManagementService.onboardUser(createValidUserRequest(), headers).getStatusCode());
     }
 
     @Test
@@ -277,6 +291,31 @@ class UserManagementServiceTest {
         ConflictException e = assertThrows(ConflictException.class, () -> userManagementService.deleteUser("u1", headers));
 
         assertEquals(message, e.getMessage());
+    }
+
+    @Test
+    void normalOperationsDoNotLogEmailOrMobile() {
+        ch.qos.logback.classic.Logger root = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender = new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        root.addAppender(appender);
+        try {
+            when(identity.findByEmail(anyString())).thenReturn(Optional.empty());
+            when(identity.findByMobile(anyString())).thenReturn(Optional.empty());
+            when(identity.createUser(any(), any())).thenReturn(new CreatedUser("new-id", "kc-1"));
+            userManagementService.getUserByEmail("test@example.com", headers);
+            userManagementService.getUserByMobile("1234567890", headers);
+            userManagementService.createUser(createValidUserRequest(), headers);
+            userManagementService.onboardUser(createValidUserRequest(), headers);
+        } finally {
+            root.detachAppender(appender);
+        }
+
+        String all = appender.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                .collect(Collectors.joining("\n"));
+        assertFalse(all.isEmpty());
+        assertFalse(all.contains("test@example.com"));
+        assertFalse(all.contains("1234567890"));
     }
 
     private IdentityUser identityUser(String status) {

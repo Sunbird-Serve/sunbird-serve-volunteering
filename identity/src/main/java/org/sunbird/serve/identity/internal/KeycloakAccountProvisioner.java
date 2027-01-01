@@ -38,7 +38,7 @@ public class KeycloakAccountProvisioner implements AccountProvisioner {
     @Override
     public String createAccount(String email, AccountSpec spec) {
         try {
-            log.info("Creating Keycloak user with email '{}'", email);
+            log.info("Creating Keycloak account");
             if (spec == null || spec.initialPassword() == null) {
                 throw new IdentityAccountException("An initial password is required to create an account");
             }
@@ -77,16 +77,16 @@ public class KeycloakAccountProvisioner implements AccountProvisioner {
 
             String location = response.getHeaders().getLocation().toString();
             String accountId = location.substring(location.lastIndexOf('/') + 1);
-            log.info("Created Keycloak user '{}' with ID '{}'", email, accountId);
+            log.info("Created Keycloak account {}", accountId);
             return accountId;
         } catch (IdentityAccountException e) {
-            log.error("Failed to create Keycloak user '{}': {}", email, e.getMessage());
+            log.error("Failed to create Keycloak account: {}", e.getMessage());
             throw e;
         } catch (WebClientResponseException e) {
-            log.error("Failed to create Keycloak user '{}': {} - {}", email, e.getStatusCode(), e.getResponseBodyAsString());
+            log.error("Failed to create Keycloak account: HTTP {}", e.getStatusCode().value());
             throw new IdentityAccountException("Keycloak user creation failed: " + e.getStatusCode(), e);
         } catch (Exception e) {
-            log.error("Unexpected error creating Keycloak user '{}': {}", email, e.getMessage());
+            log.error("Unexpected error creating Keycloak account: {}", e.getClass().getSimpleName());
             throw new IdentityAccountException("Keycloak user creation failed: " + e.getMessage(), e);
         }
     }
@@ -108,7 +108,7 @@ public class KeycloakAccountProvisioner implements AccountProvisioner {
                     .block();
             log.warn("Deleted Keycloak user '{}' during rollback", accountId);
         } catch (Exception e) {
-            log.error("Failed to delete Keycloak user '{}' during rollback: {}", accountId, e.getMessage());
+            log.error("Failed to delete Keycloak account {} during rollback: {}", accountId, e.getClass().getSimpleName());
         }
     }
 
@@ -133,10 +133,10 @@ public class KeycloakAccountProvisioner implements AccountProvisioner {
             log.error("Token response did not contain access_token");
             return null;
         } catch (WebClientResponseException e) {
-            log.error("Failed to get service account token: {} - {}", e.getStatusCode(), e.getResponseBodyAsString());
+            log.error("Failed to get service account token: HTTP {}", e.getStatusCode().value());
             return null;
         } catch (Exception e) {
-            log.error("Failed to get service account token: {}", e.getMessage());
+            log.error("Failed to get service account token: {}", e.getClass().getSimpleName());
             return null;
         }
     }

@@ -149,7 +149,7 @@ public class UserManagementController {
     public ResponseEntity<RcUserProfileResponse> createUserProfile(
             @Valid @RequestBody UserProfileRequest userProfileRequest,
             @Parameter() @RequestHeader Map<String, String> headers) {
-        logger.info("Received request to create user profile: {}", userProfileRequest);
+        logger.info("Received request to create user profile for user {}", userProfileRequest.getUserId());
         ResponseEntity<User> userResponseEntity = userManagementService.getUserById(userProfileRequest.getUserId(), headers);
         ResponseEntity<RcUserProfileResponse> responseEntity = userManagementService.createUserProfile(userProfileRequest, headers);
         if (responseEntity.getStatusCode().is2xxSuccessful()

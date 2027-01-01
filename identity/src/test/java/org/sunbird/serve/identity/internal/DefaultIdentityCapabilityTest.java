@@ -64,7 +64,85 @@ class DefaultIdentityCapabilityTest {
     }
 
     private DefaultIdentityCapability identity(UserDeletionParticipant... participants) {
-        return new DefaultIdentityCapability(client, cache, accounts, List.of(participants));
+        return new DefaultIdentityCapability(client, cache, accounts, List.of(participants),
+                () -> java.util.Set.of("role", "status", "agencyId", "send"));
+    }
+
+    @Test
+    void attributesOutsideTheHostPolicyAreRejectedOnCreateAndUpdate() {
+        cache.refreshCache();
+        DefaultIdentityCapability identity = identity();
+        int before = registry.users.size();
+
+        IdentityOperationException create = assertThrows(IdentityOperationException.class, () -> identity.createUser(
+                new IdentityUser(null, null, new ContactDetails("p@example.org", null, null), Map.of("isAdmin", true)), null));
+        IdentityOperationException registryManaged = assertThrows(IdentityOperationException.class, () ->
+                identity.updateUser("u1", new IdentityUser(null, null, null, Map.of("osOwner", List.of("x")))));
+        IdentityOperationException osid = assertThrows(IdentityOperationException.class, () ->
+                identity.updateUser("u1", new IdentityUser(null, null, null, Map.of("osid", "other"))));
+
+        assertEquals(400, create.getHttpStatus());
+        assertEquals(400, registryManaged.getHttpStatus());
+        assertEquals(400, osid.getHttpStatus());
+        assertEquals(before, registry.users.size());
+        assertTrue(registry.requests.stream().noneMatch(r -> r.startsWith("PUT")));
+    }
+
+    @Test
+    void withoutAHostPolicyNoAttributeCanBeWritten() {
+        cache.refreshCache();
+        DefaultIdentityCapability identity = new DefaultIdentityCapability(client, cache, accounts, List.of(), null);
+
+        assertThrows(IdentityOperationException.class,
+                () -> identity.updateUser("u1", new IdentityUser(null, null, null, Map.of("status", "Inactive"))));
+    }
+
+    @Test
+    void hostStepRunsAfterTheAccountAndBeforeTheUserIsCreated() {
+        cache.refreshCache();
+        AccountSpec spec = new AccountSpec("New", "User", "pw", true, id -> events.add("host-step:" + id + ":users=" + registry.users.size()));
+
+        identity().createUser(newUser("order@example.org"), spec);
+
+        assertEquals(List.of("account-created:order@example.org:pw:true", "host-step:kc-1:users=1"), events);
+        assertEquals(2, registry.users.size());
+    }
+
+    @Test
+    void failingHostStepRemovesTheAccountAndCreatesNoUser() {
+        cache.refreshCache();
+        AccountSpec spec = new AccountSpec("New", "User", "pw", true, id -> {
+            throw new IllegalStateException("boom");
+        });
+
+        assertThrows(IllegalStateException.class, () -> identity().createUser(newUser("fail@example.org"), spec));
+
+        assertEquals(List.of("account-created:fail@example.org:pw:true", "account-deleted:kc-1"), events);
+        assertEquals(1, registry.users.size());
+    }
+
+    @Test
+    void normalOperationsDoNotLogUserData() {
+        ch.qos.logback.classic.Logger root = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender = new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        root.addAppender(appender);
+        try {
+            cache.refreshCache();
+            DefaultIdentityCapability identity = identity();
+            identity.createUser(newUser("secret.person@example.org"), new AccountSpec("Secret", "Person", "pw-secret-123", true));
+            identity.updateUser("u1", newUserWith("other.secret@example.org"));
+            identity.deleteUser("u1");
+        } finally {
+            root.detachAppender(appender);
+        }
+
+        String all = appender.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                .collect(java.util.stream.Collectors.joining("\n"));
+        assertFalse(all.isEmpty());
+        for (String secret : List.of("secret.person", "other.secret", "pw-secret-123", "9000000002", "9000000001", "Secret")) {
+            assertFalse(all.contains(secret), "log contains " + secret);
+        }
     }
 
     private static IdentityUser newUser(String email) {

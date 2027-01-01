@@ -29,7 +29,15 @@ public class RcUserClient {
     private final RcWindowedFetcher fetcher;
 
     public RcUserClient(String baseUrl, String fetchStart, int fetchWindowSize, int fetchMaxRequests) {
-        this(buildWebClient(baseUrl), fetchStart, fetchWindowSize, fetchMaxRequests);
+        this(baseUrl, fetchStart, fetchWindowSize, fetchMaxRequests, false);
+    }
+
+    /**
+     * @param wiretap true logs every request and response body at DEBUG (names, email, mobile).
+     *                Off by default; enable only for short, controlled diagnosis.
+     */
+    public RcUserClient(String baseUrl, String fetchStart, int fetchWindowSize, int fetchMaxRequests, boolean wiretap) {
+        this(buildWebClient(baseUrl, wiretap), fetchStart, fetchWindowSize, fetchMaxRequests);
     }
 
     RcUserClient(WebClient webClient, String fetchStart, int fetchWindowSize, int fetchMaxRequests) {
@@ -37,7 +45,7 @@ public class RcUserClient {
         this.fetcher = new RcWindowedFetcher(webClient, fetchStart, fetchWindowSize, fetchMaxRequests);
     }
 
-    private static WebClient buildWebClient(String baseUrl) {
+    private static WebClient buildWebClient(String baseUrl, boolean wiretap) {
         // Connection pool: max 20 connections, pending queue max 100
         ConnectionProvider provider = ConnectionProvider.builder("identity-rc-pool")
                 .maxConnections(20)
@@ -48,7 +56,7 @@ public class RcUserClient {
         HttpClient httpClient = HttpClient.create(provider)
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 10000)
                 .responseTimeout(Duration.ofSeconds(60))
-                .wiretap(true);
+                .wiretap(wiretap);
 
         // RC rejects null fields: omit nulls when serialising requests
         ObjectMapper rcObjectMapper = new ObjectMapper().setSerializationInclusion(JsonInclude.Include.NON_NULL);

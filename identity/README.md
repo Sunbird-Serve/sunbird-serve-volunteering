@@ -84,3 +84,31 @@ setup must declare its own `Flyway` bean (schema and history table different fro
 
 `./gradlew :identity:test`. The PostgreSQL migration tests use Testcontainers and are skipped when Docker is
 unavailable.
+
+## Transitional host attributes (not part of the canonical Identity model)
+
+`IdentityUser.attributes()` exists only so that Volunteering can keep its legacy API while role, organisation
+membership and the volunteer lifecycle still live on the registry's User record (`role`, `agencyId`, `status`).
+
+- Identity never reads or interprets these values. Its own logic does not branch on them.
+- They are **not authoritative for authorisation**. Authorisation comes from the access token.
+- Writes are limited by a host-supplied `HostAttributePolicy` (an allow-list of keys). Without one, no attribute
+  can be written. Keys starting with `os` (registry-managed, for example `osid`, `osOwner`) are always rejected.
+- New Identity workflows (IdentityMapping #110, registration #111, mobile OTP #106, account activation #112)
+  must not depend on them.
+- They are removed as the owning modules take over: roles and organisation membership with the Hub (#112, Hub #23),
+  the volunteer lifecycle status with Volunteering's own data. The policy bean and the attribute pass-through are
+  deleted once the last key is gone.
+
+## Logging
+
+Normal operation logs no email, mobile number, names, passwords, tokens or registry payloads. The registry HTTP
+client's wire logging (`identity.registry.wiretap`, default `false`) prints every request and response body at
+DEBUG. Turn it on only for short, controlled diagnosis, together with
+`logging.level.reactor.netty.http.client.HttpClient=DEBUG`, and switch it off again.
+
+## Account creation sequence
+
+`createUser` with an `AccountSpec` runs: duplicate check, account creation, the optional host step
+(`afterAccountCreated`), registry User creation. If the host step or the registry creation fails, the account is
+deleted again (best effort). This is the order the service used before the extraction.

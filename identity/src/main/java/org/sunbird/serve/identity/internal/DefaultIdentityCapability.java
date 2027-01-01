@@ -7,14 +7,17 @@ import org.sunbird.serve.identity.api.AccountProvisioner;
 import org.sunbird.serve.identity.api.AccountSpec;
 import org.sunbird.serve.identity.api.ContactDetails;
 import org.sunbird.serve.identity.api.CreatedUser;
+import org.sunbird.serve.identity.api.HostAttributePolicy;
 import org.sunbird.serve.identity.api.IdentityCapability;
 import org.sunbird.serve.identity.api.IdentityConflictException;
+import org.sunbird.serve.identity.api.IdentityOperationException;
 import org.sunbird.serve.identity.api.IdentityUnavailableException;
 import org.sunbird.serve.identity.api.IdentityUser;
 import org.sunbird.serve.identity.api.UserDeletionParticipant;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /** Default {@link IdentityCapability}: Users live in Serve RC, accounts in Keycloak. */
 public class DefaultIdentityCapability implements IdentityCapability {
@@ -29,9 +32,11 @@ public class DefaultIdentityCapability implements IdentityCapability {
     private final UserCache cache;
     private final AccountProvisioner accounts;
     private final List<UserDeletionParticipant> deletionParticipants;
+    private final Set<String> writableAttributes;
 
     public DefaultIdentityCapability(RcUserClient client, UserCache cache, AccountProvisioner accounts,
-                                     List<UserDeletionParticipant> deletionParticipants) {
+                                     List<UserDeletionParticipant> deletionParticipants, HostAttributePolicy attributePolicy) {
+        this.writableAttributes = attributePolicy == null ? Set.of() : Set.copyOf(attributePolicy.writableKeys());
         this.client = client;
         this.cache = cache;
         this.accounts = accounts;
@@ -67,6 +72,7 @@ public class DefaultIdentityCapability implements IdentityCapability {
 
     @Override
     public CreatedUser createUser(IdentityUser user, AccountSpec account) {
+        checkAttributes(user);
         String email = normalizedEmail(user);
         if (email == null) {
             return doCreate(user, account);
@@ -84,6 +90,14 @@ public class DefaultIdentityCapability implements IdentityCapability {
             // The email is the account's user name; it is required
             String email = user.contact() == null ? null : user.contact().email();
             accountId = accounts.createAccount(email, account);
+            if (account.afterAccountCreated() != null) {
+                try {
+                    account.afterAccountCreated().accept(accountId);
+                } catch (RuntimeException e) {
+                    accounts.deleteAccount(accountId);
+                    throw e;
+                }
+            }
         }
         String userId;
         try {
@@ -105,6 +119,7 @@ public class DefaultIdentityCapability implements IdentityCapability {
 
     @Override
     public void updateUser(String userId, IdentityUser patch) {
+        checkAttributes(patch);
         String email = normalizedEmail(patch);
         if (email == null) {
             doUpdate(userId, patch, null);
@@ -142,6 +157,18 @@ public class DefaultIdentityCapability implements IdentityCapability {
         cache.invalidate();
         log.info("Deleted user {}", userId);
         return true;
+    }
+
+    /** Only keys the host declared may be written, and never registry-managed (os*) keys. */
+    private void checkAttributes(IdentityUser user) {
+        if (user == null) {
+            return;
+        }
+        for (String key : user.attributes().keySet()) {
+            if (key.startsWith("os") || !writableAttributes.contains(key)) {
+                throw new IdentityOperationException(400, "Attribute not allowed: " + key, null);
+            }
+        }
     }
 
     /** Trimmed, lower-cased email of the user, or null if there is none. */

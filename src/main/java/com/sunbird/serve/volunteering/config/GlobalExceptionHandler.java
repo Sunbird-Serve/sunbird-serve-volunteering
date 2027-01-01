@@ -49,7 +49,7 @@ public class GlobalExceptionHandler {
                 .message(ex.getMessage())
                 .build();
 
-        log.warn("Conflict: {}", ex.getMessage());
+        log.warn("Conflict (HTTP 409)");
         return ResponseEntity.status(HttpStatus.CONFLICT).body(errorResponse);
     }
 
