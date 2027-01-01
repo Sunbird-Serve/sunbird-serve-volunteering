@@ -1,2 +1,3 @@
 org.sunbird.serve.identity.config.IdentityAutoConfiguration
 org.sunbird.serve.identity.config.IdentityFlywayAutoConfiguration
+org.sunbird.serve.identity.config.IdentityMappingAutoConfiguration

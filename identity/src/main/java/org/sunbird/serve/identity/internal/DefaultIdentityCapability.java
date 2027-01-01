@@ -33,9 +33,17 @@ public class DefaultIdentityCapability implements IdentityCapability {
     private final AccountProvisioner accounts;
     private final List<UserDeletionParticipant> deletionParticipants;
     private final Set<String> writableAttributes;
+    private final UserDeletionListener deletionListener;
 
     public DefaultIdentityCapability(RcUserClient client, UserCache cache, AccountProvisioner accounts,
                                      List<UserDeletionParticipant> deletionParticipants, HostAttributePolicy attributePolicy) {
+        this(client, cache, accounts, deletionParticipants, attributePolicy, null);
+    }
+
+    public DefaultIdentityCapability(RcUserClient client, UserCache cache, AccountProvisioner accounts,
+                                     List<UserDeletionParticipant> deletionParticipants, HostAttributePolicy attributePolicy,
+                                     UserDeletionListener deletionListener) {
+        this.deletionListener = deletionListener;
         this.writableAttributes = attributePolicy == null ? Set.of() : Set.copyOf(attributePolicy.writableKeys());
         this.client = client;
         this.cache = cache;
@@ -155,6 +163,9 @@ public class DefaultIdentityCapability implements IdentityCapability {
         String email = user != null && user.contact() != null ? user.contact().email() : null;
         cache.evict(userId, email);
         cache.invalidate();
+        if (deletionListener != null) {
+            deletionListener.afterUserDeleted(userId);
+        }
         log.info("Deleted user {}", userId);
         return true;
     }

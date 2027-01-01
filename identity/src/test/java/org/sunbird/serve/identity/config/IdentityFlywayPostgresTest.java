@@ -74,13 +74,12 @@ class IdentityFlywayPostgresTest {
         });
 
         assertEquals(1, admin.queryForObject("SELECT count(*) FROM pg_namespace WHERE nspname='identity'", Integer.class));
-        assertEquals(1, admin.queryForObject("SELECT count(*) FROM identity.flyway_schema_history WHERE success AND type = 'SQL'", Integer.class));
-        assertEquals("1", admin.queryForObject("SELECT version FROM identity.flyway_schema_history WHERE type = 'SQL'", String.class));
+        assertEquals(2, admin.queryForObject("SELECT count(*) FROM identity.flyway_schema_history WHERE success AND type = 'SQL'", Integer.class));
+        assertEquals("1,2", admin.queryForObject("SELECT string_agg(version, ',' ORDER BY installed_rank) FROM identity.flyway_schema_history WHERE type = 'SQL'", String.class));
         assertEquals(0, admin.queryForObject(
                 "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name='flyway_schema_history'", Integer.class));
-        assertEquals(0, admin.queryForObject(
-                "SELECT count(*) FROM information_schema.tables WHERE table_schema='identity' AND table_name <> 'flyway_schema_history'", Integer.class),
-                "no IdentityMapping tables yet (#110)");
+        assertEquals("identity_mapping,identity_mapping_event", admin.queryForObject(
+                "SELECT string_agg(table_name, ',' ORDER BY table_name) FROM information_schema.tables WHERE table_schema='identity' AND table_name <> 'flyway_schema_history'", String.class));
     }
 
     @Test
@@ -130,7 +129,7 @@ class IdentityFlywayPostgresTest {
                         "identity.flyway.create-schema=false")
                 .run(ctx -> assertNull(ctx.getStartupFailure()));
 
-        assertEquals(1, admin.queryForObject("SELECT count(*) FROM identity.flyway_schema_history WHERE success AND type = 'SQL'", Integer.class));
+        assertEquals(2, admin.queryForObject("SELECT count(*) FROM identity.flyway_schema_history WHERE success AND type = 'SQL'", Integer.class));
     }
 
     @Test
@@ -156,4 +155,40 @@ class IdentityFlywayPostgresTest {
         });
         assertEquals(0, admin.queryForObject("SELECT count(*) FROM pg_namespace WHERE nspname='identity'", Integer.class));
     }
-}
+
+    @Test
+    void upgradeFromTheFirstIdentityVersionAddsTheMappingTablesAndKeepsEverythingElse() {
+        Flyway.configure().dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
+                .schemas("identity").defaultSchema("identity").table("flyway_schema_history")
+                .locations(IdentityFlywayAutoConfiguration.LOCATION).target("1").load().migrate();
+        assertEquals("1", admin.queryForObject("SELECT string_agg(version, ',') FROM identity.flyway_schema_history WHERE type = 'SQL'", String.class));
+        String before = publicFingerprint();
+
+        runner("spring.jpa.hibernate.ddl-auto=validate")
+                .withConfiguration(AutoConfigurations.of(HibernateJpaAutoConfiguration.class))
+                .withUserConfiguration(JpaHost.class)
+                .run(ctx -> assertNull(ctx.getStartupFailure()));
+
+        assertEquals("1,2", admin.queryForObject("SELECT string_agg(version, ',' ORDER BY installed_rank) FROM identity.flyway_schema_history WHERE type = 'SQL'", String.class));
+        assertEquals(2, admin.queryForObject("SELECT count(*) FROM information_schema.tables WHERE table_schema='identity' AND table_name LIKE 'identity_mapping%'", Integer.class));
+        assertEquals(before, publicFingerprint());
+    }
+
+    @Test
+    void mappingBeansExistOnlyWhileTheModuleMigrationIsActive() {
+        String[] props = {"rc.service.base-url=http://127.0.0.1:1/", "user.cache.refresh-interval-ms=3600000",
+                "keycloak.admin.url=http://127.0.0.1:1", "keycloak.admin.realm=r", "keycloak.admin.client-id=c",
+                "keycloak.admin.client-secret=s"};
+        runner(props).withConfiguration(AutoConfigurations.of(IdentityAutoConfiguration.class, IdentityMappingAutoConfiguration.class))
+                .run(ctx -> {
+                    assertNull(ctx.getStartupFailure());
+                    assertNotNull(ctx.getBean(org.sunbird.serve.identity.api.IdentityResolver.class));
+                    assertNotNull(ctx.getBean(org.sunbird.serve.identity.api.IdentityMappingAdmin.class));
+                });
+        runner(props).withPropertyValues("identity.flyway.enabled=false", "spring.flyway.enabled=false")
+                .withConfiguration(AutoConfigurations.of(IdentityAutoConfiguration.class, IdentityMappingAutoConfiguration.class))
+                .run(ctx -> {
+                    assertNull(ctx.getStartupFailure());
+                    assertTrue(ctx.getBeansOfType(org.sunbird.serve.identity.api.IdentityResolver.class).isEmpty());
+                });
+    }}
