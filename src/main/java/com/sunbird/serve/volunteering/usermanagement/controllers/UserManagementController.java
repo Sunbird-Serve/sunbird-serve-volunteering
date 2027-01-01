@@ -47,6 +47,13 @@ public class UserManagementController {
         return userManagementService.getUserById(userId, headers);
     }
 
+    @Operation(summary = "Current user", description = "Resolves the calling user from the issuer and subject of the token through an active identity mapping. Available when identity.resolution.mode is SHADOW or MAPPING; 404 NOT_MAPPED, 403 revoked, 409 conflict.")
+    @GetMapping("/me")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<User> getCurrentUser(@RequestHeader Map<String, String> headers) {
+        return userManagementService.getCurrentUser(headers);
+    }
+
     @GetMapping("/email")
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<User> getUserByEmail(

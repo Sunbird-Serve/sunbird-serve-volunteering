@@ -54,8 +54,9 @@ public class IdentityAutoConfiguration {
     @ConditionalOnMissingBean(IdentityCapability.class)
     public IdentityCapability identityCapability(RcUserClient client, UserCache cache, AccountProvisioner accounts,
                                                  ObjectProvider<UserDeletionParticipant> participants,
-                                                 ObjectProvider<HostAttributePolicy> attributePolicy) {
+                                                 ObjectProvider<HostAttributePolicy> attributePolicy,
+                                                 ObjectProvider<org.sunbird.serve.identity.internal.UserDeletionListener> deletionListener) {
         return new DefaultIdentityCapability(client, cache, accounts, participants.orderedStream().toList(),
-                attributePolicy.getIfAvailable());
+                attributePolicy.getIfAvailable(), deletionListener.getIfAvailable());
     }
 }

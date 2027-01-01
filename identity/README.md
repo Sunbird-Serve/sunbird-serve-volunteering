@@ -19,9 +19,10 @@ Volunteering  --->  :identity (org.sunbird.serve.identity.api)
 
 | Package | Content |
 |---|---|
-| `api` | `IdentityCapability`, `IdentityUser` with `PersonDetails`, `ContactDetails`, `Address`, `AccountSpec`, `CreatedUser`, `AccountProvisioner`, `UserDeletionParticipant`, exceptions |
+| `api` | `IdentityCapability`, `IdentityUser` with `PersonDetails`, `ContactDetails`, `Address`, `AccountSpec`, `CreatedUser`, `AccountProvisioner`, `UserDeletionParticipant`, exceptions; for mappings `IdentityResolver`, `IdentityMappingAdmin`, `ExternalIdentity`, `Resolution`, `IdentityMapping`, `MappingEvent`, `MappingActor` |
 | `internal` | default implementation: registry client, windowed fetcher, user snapshot, Keycloak provisioner |
 | `config` | Spring Boot auto-configuration (`META-INF/spring/...AutoConfiguration.imports`) |
+| `tool` | `MappingMigrationTool`, the operator-run migration of existing Users to IdentityMappings (see docs/IDENTITY_MAPPING.md) |
 
 ## Contract
 
@@ -56,7 +57,7 @@ The module owns one PostgreSQL schema and migrates it with its own Flyway.
 | History table | `identity.flyway_schema_history` |
 | Scripts | `classpath:db/identity/migration` (outside `db/migration`, so a host's own Flyway never picks them up) |
 | Host schema | The `public` schema is not read or changed. No baseline. Flyway `clean` is disabled. |
-| Tables today | None. IdentityMapping tables arrive in issue #110 as new versioned scripts. |
+| Tables | `identity_mapping` and `identity_mapping_event` (V2, issue #110). See [docs/IDENTITY_MAPPING.md](docs/IDENTITY_MAPPING.md). |
 
 Ordering: the migration runs before the host's JPA `EntityManagerFactory` starts, so Hibernate validation of the
 host schema is unaffected.
@@ -112,3 +113,8 @@ DEBUG. Turn it on only for short, controlled diagnosis, together with
 `createUser` with an `AccountSpec` runs: duplicate check, account creation, the optional host step
 (`afterAccountCreated`), registry User creation. If the host step or the registry creation fails, the account is
 deleted again (best effort). This is the order the service used before the extraction.
+## IdentityMapping
+
+The module stores the trusted link between an authenticated identity (issuer and subject) and the canonical User ID.
+Schema, lifecycle, contract, migration of existing Users, cutover and rollback, and what #111 needs are in
+[docs/IDENTITY_MAPPING.md](docs/IDENTITY_MAPPING.md). There is no HTTP endpoint for mapping writes.

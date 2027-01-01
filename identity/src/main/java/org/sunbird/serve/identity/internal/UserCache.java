@@ -35,6 +35,7 @@ public class UserCache implements InitializingBean {
     private volatile Map<String, IdentityUser> mobileIndex = new ConcurrentHashMap<>();
     private volatile Map<String, IdentityUser> emailIndex = new ConcurrentHashMap<>();
     private volatile List<IdentityUser> allUsers = Collections.emptyList();
+    private volatile java.util.Set<String> userIds = java.util.Set.of();
     // True once at least one refresh from the registry has succeeded
     private volatile boolean loaded = false;
     // Emails of users created recently that a refresh may not contain yet (email -> created time)
@@ -115,6 +116,7 @@ public class UserCache implements InitializingBean {
             this.mobileIndex = newMobileIndex;
             this.emailIndex = newEmailIndex;
             this.allUsers = Collections.unmodifiableList(users);
+            this.userIds = users.stream().map(IdentityUser::userId).filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toUnmodifiableSet());
             this.loaded = true;
 
             // Pending emails are no longer needed once the refresh contains them (or they are old enough)
@@ -142,6 +144,11 @@ public class UserCache implements InitializingBean {
 
     public List<IdentityUser> getAllUsers() {
         return allUsers;
+    }
+
+    /** True if the snapshot holds a User with this ID. A miss proves nothing: the snapshot can lag. */
+    public boolean containsUserId(String userId) {
+        return userId != null && userIds.contains(userId);
     }
 
     /** True once the cache has been filled from the registry at least once. Duplicate checks need that. */

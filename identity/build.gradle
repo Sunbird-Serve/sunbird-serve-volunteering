@@ -27,6 +27,7 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter'
 	implementation 'org.springframework.boot:spring-boot-starter-webflux'
 	implementation 'org.flywaydb:flyway-core'
+	implementation 'org.springframework:spring-jdbc'
 	implementation 'org.slf4j:slf4j-api'
 
 	// Only read at runtime if the host has a JPA EntityManagerFactory, so that it waits for the migration.
@@ -43,4 +44,22 @@ dependencies {
 
 tasks.named('test') {
 	useJUnitPlatform()
+}
+// Driver for the IdentityMapping migration tool (not part of the WAR)
+configurations {
+	migrationTool
+}
+
+dependencies {
+	migrationTool 'org.postgresql:postgresql'
+}
+
+// Explicit, operator-run migration of existing Users to IdentityMappings. Never started by the application.
+// Example: ./gradlew :identity:identityMappingMigration -PmigrationArgs="--mode dry-run --issuer <iss> --out <dir>"
+tasks.register('identityMappingMigration', JavaExec) {
+	group = 'identity'
+	description = 'Dry-run or apply the IdentityMapping migration (see identity/README.md)'
+	classpath = sourceSets.main.runtimeClasspath + configurations.migrationTool
+	mainClass = 'org.sunbird.serve.identity.tool.MappingMigrationTool'
+	args = ((project.findProperty('migrationArgs') ?: '') as String).trim().split(/\s+/).findAll { it }
 }
