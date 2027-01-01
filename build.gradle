@@ -25,6 +25,8 @@ repositories {
 }
 
 dependencies {
+	// Reusable Identity module. Volunteering depends on Identity; Identity never depends on Volunteering.
+	implementation project(':identity')
 	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
 	implementation 'org.springframework.boot:spring-boot-starter-web'
 	implementation 'org.springframework.boot:spring-boot-starter-webflux'
@@ -46,6 +48,7 @@ dependencies {
 	testImplementation 'com.h2database:h2'
 	testImplementation 'org.testcontainers:junit-jupiter'
 	testImplementation 'org.testcontainers:postgresql'
+	testImplementation 'com.tngtech.archunit:archunit-junit5:1.2.1'
 	implementation 'org.springframework.boot:spring-boot-starter-mail:3.2.5'
 }
 

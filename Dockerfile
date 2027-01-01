@@ -1,12 +1,12 @@
-FROM gradle:7.6.0-jdk17 as build
+# Build with the Gradle wrapper (Gradle 8.5), the same as local and CI builds, so the image does not
+# depend on the Gradle version of a base image. The build includes the :identity module.
+FROM eclipse-temurin:17-jdk as build
 
-COPY --chown=gradle:gradle . /home/gradle/src
 WORKDIR /home/gradle/src
 COPY . /home/gradle/src
 
-#RUN gradle build -x test
-#RUN gradle build --debug
-RUN gradle build
+#RUN ./gradlew build -x test
+RUN chmod +x ./gradlew && ./gradlew build --no-daemon
 
 
 # TODO: check slim version of eclipse-temurin:17 and update it here
