@@ -6,7 +6,8 @@ WORKDIR /home/gradle/src
 COPY . /home/gradle/src
 
 #RUN ./gradlew build -x test
-RUN chmod +x ./gradlew && ./gradlew build --no-daemon
+# gradlew may have CRLF line endings when the context comes from a Windows checkout
+RUN sed -i 's/\r$//' gradlew && chmod +x gradlew && ./gradlew build --no-daemon
 
 
 # TODO: check slim version of eclipse-temurin:17 and update it here
